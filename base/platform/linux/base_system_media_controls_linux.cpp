@@ -292,6 +292,8 @@ void SystemMediaControls::Private::init() {
 	if (!_dbus.connection || _dbus.ownId) {
 		return;
 	}
+
+	const auto instanceHash = Integration::Instance().instanceHash();
 	auto name = QCoreApplication::applicationName().toStdString();
 	if (!name.empty() && name.front() >= '0' && name.front() <= '9') {
 		name.insert(0, "x");
@@ -309,7 +311,7 @@ void SystemMediaControls::Private::init() {
 				? qEnvironmentVariable("FLATPAK_ID").toStdString()
 				: KSandbox::isSnap()
 				? qEnvironmentVariable("SNAP_INSTANCE_NAME").toStdString()
-			: name),
+				: name,
 			instanceHash.empty() ? "" : std::format("._{}", instanceHash)),
 		Gio::BusNameOwnerFlags::NONE_);
 }
