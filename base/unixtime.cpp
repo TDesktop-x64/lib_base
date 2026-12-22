@@ -73,10 +73,15 @@ MsgIdManager GlobalMsgIdManager;
 	QueryPerformanceCounter(&li);
 	return li.QuadPart;
 #elif defined Q_OS_MACOS // Q_OS_WIN
-	return mach_absolute_time();
+	return mach_continuous_time();
 #else // Q_OS_MACOS || Q_OS_WIN
+#ifdef CLOCK_BOOTTIME
+	constexpr auto kClock = CLOCK_BOOTTIME;
+#else // CLOCK_BOOTTIME
+	constexpr auto kClock = CLOCK_MONOTONIC;
+#endif // CLOCK_BOOTTIME
 	timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
+	clock_gettime(kClock, &ts);
 	return 1000000000 * uint64(ts.tv_sec) + uint64(ts.tv_nsec);
 #endif // Q_OS_MACOS || Q_OS_WIN
 }
@@ -106,9 +111,8 @@ void MsgIdManager::initialize() {
 }
 
 uint64 MsgIdManager::next() {
-	const auto counter = GetCounter();
-
 	QReadLocker lock(&_lock);
+	const auto counter = GetCounter();
 	const auto startCounter = _startCounter;
 	const auto startId = _startId;
 	lock.unlock();
@@ -137,31 +141,37 @@ TimeId now() {
 }
 
 void update(TimeId now, bool force) {
+	const auto shift = now - local();
+	auto old = ValueShift.load();
 	if (force) {
 		ValueUpdated = true;
-	} else if (ValueUpdated) {
+		old = ValueShift.exchange(shift);
+	} else if (shift > old) {
+		// Never stay behind a time the server has reported.
+		ValueUpdated = true;
+		while (!ValueShift.compare_exchange_weak(old, shift)) {
+			if (old >= shift) {
+				return;
+			}
+		}
+	} else if (ValueUpdated
+		|| (std::abs(shift - old) < kIgnoreTimeDifference)) {
 		return;
-	}
-
-	const auto shift = now - local();
-	const auto ignore = !force
-		&& (std::abs(shift - ValueShift) < kIgnoreTimeDifference);
-	if (ignore) {
-		return;
-	} else if (!force) {
+	} else {
 		auto expected = false;
 		if (!ValueUpdated.compare_exchange_strong(expected, true)) {
 			return;
 		}
+		old = ValueShift.exchange(shift);
 	}
-	const auto old = ValueShift.exchange(shift);
 
 	HttpValueShift = 0;
 	HttpValueValid = false;
 
-	if (old != shift) {
+	if (force || old != shift) {
 		GlobalMsgIdManager.update();
-
+	}
+	if (old != shift) {
 		crl::on_main([] {
 			UpdatesStream().fire({});
 		});
